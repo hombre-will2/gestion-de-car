@@ -139,6 +139,13 @@ function Topbar({ session, online, logout }) {
 }
 
 function Passenger({ onPay }) {
+  const [attendance, setAttendance] = useStored('gdc-attendance', 'present')
+  const [stop, setStop] = useStored('gdc-stop', 'Adjamé')
+  const [signalSent, setSignalSent] = useStored('gdc-stop-signal', false)
+  const signalStop = () => {
+    setSignalSent(true)
+    localStorage.setItem('gdc-stop-signal-data', JSON.stringify({ stop, attendance, at: new Date().toISOString() }))
+  }
   return (
     <main className="page passenger">
       <section className="status-card">
@@ -152,6 +159,22 @@ function Passenger({ onPay }) {
         </div>
         <LiveMap/>
         <div className="map-footer"><MapPin/> Car CI-4525 <b id="bus-eta">• À 8 min</b></div>
+      </section>
+      <section className="card passenger-actions">
+        <h3>Mon trajet aujourd’hui</h3>
+        <div className="attendance-actions">
+          <button className={attendance === 'present' ? 'active present' : ''} onClick={() => setAttendance('present')}><CheckCircle2/> Présent</button>
+          <button className={attendance === 'absent' ? 'active absent' : ''} onClick={() => setAttendance('absent')}><XCircle/> Absent</button>
+        </div>
+        <label>Mon arrêt</label>
+        <select value={stop} onChange={e => { setStop(e.target.value); setSignalSent(false) }}>
+          <option>Yopougon Selmer</option>
+          <option>Adjamé</option>
+          <option>Marché d’Adjamé</option>
+          <option>Plateau</option>
+        </select>
+        <button className="secondary wide" onClick={signalStop}>{signalSent ? <><CheckCircle2/> Arrêt signalé</> : <><MapPin/> Signaler mon arrêt</>}</button>
+        {signalSent && <p className="signal-confirmation">Le manager est informé : {stop} • {attendance === 'present' ? 'Présent' : 'Absent'}.</p>}
       </section>
       <section className="card">
         <h3>Mon abonnement</h3>
@@ -183,7 +206,7 @@ function LiveMap() {
     }).addTo(map)
     L.control.zoom({ position: 'bottomright' }).addTo(map)
 
-    const route = [
+    const waypoints = [
       [5.3398, -4.0920],
       [5.3375, -4.0830],
       [5.3345, -4.0740],
@@ -193,49 +216,82 @@ function LiveMap() {
       [5.3215, -4.0335],
       [5.3193, -4.0218]
     ]
-    L.polyline(route, { color: '#cbd5e1', weight: 9, opacity: .95, lineCap: 'round' }).addTo(map)
-    L.polyline(route, { color: '#0e9a5a', weight: 5, opacity: .95, lineCap: 'round' }).addTo(map)
-
-    const stopIcon = L.divIcon({
-      className: 'route-stop',
-      html: '<span></span>',
-      iconSize: [18,18],
-      iconAnchor: [9,9]
-    })
-    L.marker(route[0], { icon: stopIcon }).addTo(map).bindTooltip('Yopougon', { permanent: true, direction: 'top', offset: [0,-8] })
-    L.marker(route[route.length - 1], { icon: stopIcon }).addTo(map).bindTooltip('Plateau', { permanent: true, direction: 'top', offset: [0,-8] })
-
-    const busIcon = L.divIcon({
-      className: 'moving-bus',
-      html: '<div class="bus-pulse"></div><div class="bus-marker"><span></span></div>',
-      iconSize: [48,48],
-      iconAnchor: [24,24]
-    })
-    const bus = L.marker(route[0], { icon: busIcon, zIndexOffset: 1000 }).addTo(map)
-
     let frame
-    let progress = 0
-    const legDuration = 7000
-    let last = performance.now()
-    const animate = now => {
-      const delta = now - last
-      last = now
-      progress += delta / legDuration
-      while (progress >= route.length - 1) progress -= route.length - 1
-      const leg = Math.floor(progress)
-      const ratio = progress - leg
-      const from = route[Math.min(leg, route.length - 1)]
-      const to = route[Math.min(leg + 1, route.length - 1)]
-      const lat = from[0] + (to[0] - from[0]) * ratio
-      const lng = from[1] + (to[1] - from[1]) * ratio
-      bus.setLatLng([lat, lng])
-      const eta = Math.max(1, Math.round((route.length - 1 - progress) * 1.6))
-      const etaNode = document.getElementById('bus-eta')
-      if (etaNode) etaNode.textContent = `• À ${eta} min`
-      frame = requestAnimationFrame(animate)
+    let bus
+    let cancelled = false
+
+    const startBusAnimation = route => {
+      const stopIcon = L.divIcon({
+        className: 'route-stop',
+        html: '<span></span>',
+        iconSize: [18,18],
+        iconAnchor: [9,9]
+      })
+      L.marker(route[0], { icon: stopIcon }).addTo(map).bindTooltip('Yopougon', { permanent: true, direction: 'top', offset: [0,-8] })
+      L.marker(route[route.length - 1], { icon: stopIcon }).addTo(map).bindTooltip('Plateau', { permanent: true, direction: 'top', offset: [0,-8] })
+
+      L.polyline(route, { color: '#cbd5e1', weight: 9, opacity: .95, lineCap: 'round', lineJoin: 'round' }).addTo(map)
+      L.polyline(route, { color: '#0e9a5a', weight: 5, opacity: .95, lineCap: 'round', lineJoin: 'round' }).addTo(map)
+      map.fitBounds(L.polyline(route).getBounds(), { padding: [24,24] })
+
+      const busIcon = L.divIcon({
+        className: 'moving-bus',
+        html: '<div class="bus-pulse"></div><div class="bus-marker"><span></span></div>',
+        iconSize: [48,48],
+        iconAnchor: [24,24]
+      })
+      bus = L.marker(route[0], { icon: busIcon, zIndexOffset: 1000 }).addTo(map)
+
+      const segments = route.slice(1).map((point, i) => ({
+        from: route[i],
+        to: point,
+        distance: map.distance(route[i], point)
+      }))
+      const totalDistance = segments.reduce((sum, segment) => sum + segment.distance, 0)
+      let elapsed = 0
+      let last = performance.now()
+      const speed = 9500
+      const animate = now => {
+        const delta = now - last
+        last = now
+        elapsed = (elapsed + delta * speed / 1000) % (totalDistance + 1)
+        let travelled = elapsed
+        let segment = segments[0]
+        for (const candidate of segments) {
+          if (travelled <= candidate.distance) { segment = candidate; break }
+          travelled -= candidate.distance
+        }
+        const ratio = segment.distance ? travelled / segment.distance : 0
+        const lat = segment.from[0] + (segment.to[0] - segment.from[0]) * ratio
+        const lng = segment.from[1] + (segment.to[1] - segment.from[1]) * ratio
+        bus.setLatLng([lat, lng])
+        const remaining = Math.max(1, Math.round((totalDistance - elapsed) / 250))
+        const etaNode = document.getElementById('bus-eta')
+        if (etaNode) etaNode.textContent = `• À ${remaining} min`
+        frame = requestAnimationFrame(animate)
+      }
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      if (!reduceMotion) frame = requestAnimationFrame(animate)
     }
-    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    if (!reduceMotion) frame = requestAnimationFrame(animate)
+
+    const coordinates = waypoints.map(([lat,lng]) => `${lng},${lat}`).join(';')
+    fetch(`https://router.project-osrm.org/route/v1/driving/${coordinates}?overview=full&geometries=geojson`)
+      .then(response => response.json())
+      .then(data => {
+        if (cancelled || data.code !== 'Ok') throw new Error('Route indisponible')
+        const route = data.routes[0].geometry.coordinates.map(([lng,lat]) => [lat,lng])
+        startBusAnimation(route)
+      })
+      .catch(() => {
+        if (cancelled) return
+        const notice = L.control({ position: 'topright' })
+        notice.onAdd = () => {
+          const element = L.DomUtil.create('div', 'route-error')
+          element.textContent = 'Trajet routier indisponible'
+          return element
+        }
+        notice.addTo(map)
+      })
 
     const locate = L.control({ position: 'topleft' })
     locate.onAdd = () => {
@@ -259,6 +315,7 @@ function LiveMap() {
     map.invalidateSize()
 
     return () => {
+      cancelled = true
       if (frame) cancelAnimationFrame(frame)
       map.remove()
     }
