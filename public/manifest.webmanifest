@@ -1,0 +1,9 @@
+{
+  "name": "Gestion de Car",
+  "short_name": "GestionCar",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0E9A5A",
+  "icons": []
+}
