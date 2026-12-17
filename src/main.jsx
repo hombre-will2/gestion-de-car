@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import L from 'leaflet'
+import 'leaflet/dist/leaflet.css'
 import {
   BusFront, ChevronLeft, ChevronRight, CreditCard, Download, LayoutDashboard,
   LogOut, MapPin, Plus, QrCode, ScanLine, WalletCards, Wifi, WifiOff,
@@ -148,28 +150,8 @@ function Passenger({ onPay }) {
           <div><small>Votre ligne</small><h2>Yopougon — Plateau</h2></div>
           <span><span className="live-dot"/> En route</span>
         </div>
-        <div className="map" role="img" aria-label="Carte de suivi de la ligne Yopougon - Plateau">
-          <svg viewBox="0 0 640 360" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
-            <rect width="640" height="360" fill="#dce9dc"/>
-            <path d="M0 82 C110 45 175 112 280 70 S490 52 640 92 L640 0 L0 0Z" fill="#c9dccc"/>
-            <path d="M0 272 C90 230 170 310 286 250 S520 238 640 278 L640 360 L0 360Z" fill="#bcd1bd"/>
-            <path d="M0 182 C95 150 165 205 270 174 S445 142 640 188" fill="none" stroke="#eef3f1" strokeWidth="18"/>
-            <path d="M170 360 C190 280 225 235 270 174 S332 86 360 0" fill="none" stroke="#eef3f1" strokeWidth="14"/>
-            <path d="M-20 210 C120 205 230 220 350 195 S525 150 660 170" fill="none" stroke="#ffffff" strokeWidth="6"/>
-            <path d="M74 360 C130 292 165 250 270 174 S420 78 474 0" fill="none" stroke="#ffffff" strokeWidth="5"/>
-            <path d="M105 278 C210 240 310 212 405 180 S525 130 590 104" fill="none" stroke="#48a6dc" strokeWidth="5" strokeDasharray="10 8"/>
-            <circle cx="105" cy="278" r="10" fill="#0e9a5a" stroke="white" strokeWidth="5"/>
-            <circle cx="590" cy="104" r="10" fill="#0b2a6b" stroke="white" strokeWidth="5"/>
-            <path d="M105 278 C210 240 310 212 405 180 S525 130 590 104" fill="none" stroke="#0e9a5a" strokeWidth="8" strokeLinecap="round" opacity=".18"/>
-            <g transform="translate(342 198)">
-              <circle r="18" fill="#0b2a6b" stroke="white" strokeWidth="5"/>
-              <path d="M-8 -5 h16 v10 h-16z M-5 -8 h10 l3 3 h-16z" fill="white"/>
-            </g>
-          </svg>
-          <div className="map-label start">Yopougon</div>
-          <div className="map-label end">Plateau</div>
-        </div>
-        <div className="map-footer"><MapPin/> Car CI-4525 <b>• À 8 min</b></div>
+        <LiveMap/>
+        <div className="map-footer"><MapPin/> Car CI-4525 <b id="bus-eta">• À 8 min</b></div>
       </section>
       <section className="card">
         <h3>Mon abonnement</h3>
@@ -185,6 +167,104 @@ function Passenger({ onPay }) {
       </section>
     </main>
   )
+}
+
+function LiveMap() {
+  const containerRef = React.useRef(null)
+
+  useEffect(() => {
+    if (!containerRef.current) return
+
+    const map = L.map(containerRef.current, { zoomControl: false, attributionControl: true })
+      .setView([5.327, -4.055], 13)
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      attribution: '&copy; OpenStreetMap'
+    }).addTo(map)
+    L.control.zoom({ position: 'bottomright' }).addTo(map)
+
+    const route = [
+      [5.3398, -4.0920],
+      [5.3375, -4.0830],
+      [5.3345, -4.0740],
+      [5.3312, -4.0640],
+      [5.3278, -4.0535],
+      [5.3248, -4.0435],
+      [5.3215, -4.0335],
+      [5.3193, -4.0218]
+    ]
+    L.polyline(route, { color: '#cbd5e1', weight: 9, opacity: .95, lineCap: 'round' }).addTo(map)
+    L.polyline(route, { color: '#0e9a5a', weight: 5, opacity: .95, lineCap: 'round' }).addTo(map)
+
+    const stopIcon = L.divIcon({
+      className: 'route-stop',
+      html: '<span></span>',
+      iconSize: [18,18],
+      iconAnchor: [9,9]
+    })
+    L.marker(route[0], { icon: stopIcon }).addTo(map).bindTooltip('Yopougon', { permanent: true, direction: 'top', offset: [0,-8] })
+    L.marker(route[route.length - 1], { icon: stopIcon }).addTo(map).bindTooltip('Plateau', { permanent: true, direction: 'top', offset: [0,-8] })
+
+    const busIcon = L.divIcon({
+      className: 'moving-bus',
+      html: '<div class="bus-pulse"></div><div class="bus-marker"><span></span></div>',
+      iconSize: [48,48],
+      iconAnchor: [24,24]
+    })
+    const bus = L.marker(route[0], { icon: busIcon, zIndexOffset: 1000 }).addTo(map)
+
+    let frame
+    let progress = 0
+    const legDuration = 7000
+    let last = performance.now()
+    const animate = now => {
+      const delta = now - last
+      last = now
+      progress += delta / legDuration
+      while (progress >= route.length - 1) progress -= route.length - 1
+      const leg = Math.floor(progress)
+      const ratio = progress - leg
+      const from = route[Math.min(leg, route.length - 1)]
+      const to = route[Math.min(leg + 1, route.length - 1)]
+      const lat = from[0] + (to[0] - from[0]) * ratio
+      const lng = from[1] + (to[1] - from[1]) * ratio
+      bus.setLatLng([lat, lng])
+      const eta = Math.max(1, Math.round((route.length - 1 - progress) * 1.6))
+      const etaNode = document.getElementById('bus-eta')
+      if (etaNode) etaNode.textContent = `• À ${eta} min`
+      frame = requestAnimationFrame(animate)
+    }
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (!reduceMotion) frame = requestAnimationFrame(animate)
+
+    const locate = L.control({ position: 'topleft' })
+    locate.onAdd = () => {
+      const button = L.DomUtil.create('button', 'locate-button')
+      button.type = 'button'
+      button.title = 'Me localiser'
+      button.innerHTML = '⌖'
+      L.DomEvent.disableClickPropagation(button)
+      button.onclick = () => {
+        if (!navigator.geolocation) return
+        navigator.geolocation.getCurrentPosition(position => {
+          map.flyTo([position.coords.latitude, position.coords.longitude], 15, { duration: 1.2 })
+          L.circleMarker([position.coords.latitude, position.coords.longitude], {
+            radius: 8, fillColor:'#3b82f6', fillOpacity:.9, color:'white', weight:3
+          }).addTo(map).bindPopup('Votre position')
+        })
+      }
+      return button
+    }
+    locate.addTo(map)
+    map.invalidateSize()
+
+    return () => {
+      if (frame) cancelAnimationFrame(frame)
+      map.remove()
+    }
+  }, [])
+
+  return <div ref={containerRef} className="live-map" aria-label="Carte dynamique de la ligne Yopougon - Plateau"/>
 }
 
 function Info({ icon, label, value }) {
